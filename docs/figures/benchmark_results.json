@@ -1,0 +1,139 @@
+{
+  "throughput": {
+    "sizes_kb": [
+      64,
+      256,
+      512,
+      1024,
+      2048
+    ],
+    "direct_mbps": [
+      284.74,
+      285.48,
+      1057.23,
+      1031.78,
+      475.6
+    ],
+    "hop1_mbps": [
+      175.82,
+      232.26,
+      224.54,
+      215.82,
+      146.74
+    ],
+    "hop2_mbps": [
+      102.75,
+      111.55,
+      119.84,
+      113.62,
+      79.13
+    ]
+  },
+  "latency_breakdown_ms": {
+    "direct_total": 3.423,
+    "hop1": {
+      "discover": 5.826,
+      "escrow": 0.605,
+      "handshake": 3.609,
+      "transfer": 1.726
+    },
+    "hop2": {
+      "discover": 6.894,
+      "escrow": 0.977,
+      "handshake": 8.443,
+      "transfer": 2.773
+    }
+  },
+  "state_channel": {
+    "data_mb": [
+      1,
+      5,
+      10,
+      20,
+      50
+    ],
+    "onchain_naive_txs": [
+      32,
+      160,
+      320,
+      640,
+      1600
+    ],
+    "state_channel_txs": [
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "measured_single_tx_ms": 0.343,
+    "naive_overhead_ms": [
+      11.0,
+      54.8,
+      109.6,
+      219.3,
+      548.2
+    ],
+    "channel_overhead_ms": [
+      0.7,
+      0.7,
+      0.7,
+      0.7,
+      0.7
+    ]
+  },
+  "failover": {
+    "steps": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
+    "crash_step": 6,
+    "latencies_ms": [
+      38.63,
+      31.07,
+      30.13,
+      45.5,
+      31.03,
+      75.77,
+      46.18,
+      45.65,
+      44.45,
+      45.89,
+      45.87,
+      45.06,
+      46.7,
+      44.92,
+      45.62
+    ],
+    "routes": [
+      "Node-A",
+      "Node-A",
+      "Node-A",
+      "Node-A",
+      "Node-A",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B",
+      "Node-B"
+    ]
+  }
+}

@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from dvpn.blockchain.contracts import DVPNControlPlane
+from dvpn.blockchain.validators import QuorumError
 from dvpn.blockchain.models import (
     BandwidthReceipt,
     Identity,
@@ -316,7 +317,7 @@ class DVPNClient:
         """
         在指定底层传输通道（原始 TCP 或外层洋葱加密通道）上完成：
         1. 链上锁定押金（Escrow）
-        2. X25519 + Ed25519 1-RTT 双向认证握手（锚定链上注册公钥，彻底防御 MITM）
+        2. X25519 + Ed25519 1-RTT 双向认证握手（锚定链上注册公钥）
         3. 发送加密 CONNECT 指令打通目标链路
         """
         t_escrow0 = time.perf_counter()
@@ -327,6 +328,31 @@ class DVPNClient:
         t_escrow_ms = (time.perf_counter() - t_escrow0) * 1000.0
 
         t_hs0 = time.perf_counter()
+        try:
+            cipher = await self._handshake(
+                transport, provider, session_id, connect_host, connect_port, mode
+            )
+        except (Exception, asyncio.CancelledError):
+            escrow = self.control_plane.escrows[session_id]
+            if escrow.status == "OPEN" and not escrow.accepted:
+                self.control_plane.refund_session(self.identity, session_id)
+            raise
+
+        hop = EncryptedHopChannel(
+            transport=transport,
+            cipher=cipher,
+            session_id=session_id,
+            client_identity=self.identity,
+            provider_record=provider,
+            receipt_interval_bytes=self.receipt_interval_bytes,
+            send_receipts=send_receipts,
+        )
+        return hop, {"escrow_ms": t_escrow_ms, "handshake_ms": (time.perf_counter() - t_hs0) * 1000}
+
+    async def _handshake(
+        self, transport: AsyncByteChannel, provider: NodeRecord, session_id: int,
+        connect_host: str, connect_port: int, mode: str,
+    ) -> TunnelCipher:
         client_eph = EphemeralX25519()
         init_ts = time.time()
         init_unsigned = canonical_json(
@@ -398,17 +424,7 @@ class DVPNClient:
         if ack_obj.get("status") != "CONNECTED":
             raise RuntimeError(f"Unexpected CONNECT response: {ack_obj}")
 
-        t_hs_ms = (time.perf_counter() - t_hs0) * 1000.0
-        hop = EncryptedHopChannel(
-            transport=transport,
-            cipher=cipher,
-            session_id=session_id,
-            client_identity=self.identity,
-            provider_record=provider,
-            receipt_interval_bytes=self.receipt_interval_bytes,
-            send_receipts=send_receipts,
-        )
-        return hop, {"escrow_ms": t_escrow_ms, "handshake_ms": t_hs_ms}
+        return cipher
 
     async def open_tunnel(
         self,
@@ -443,14 +459,17 @@ class DVPNClient:
         hop_channels: List[EncryptedHopChannel] = []
         timings = {"discover_ms": t_discover_ms, "escrow_ms": 0.0, "handshake_ms": 0.0}
 
+        if hops not in (1, 2) or len(route) != hops:
+            raise ValueError("Expected one or two hops and a matching route")
+        reader, writer = await asyncio.wait_for(
+            asyncio.open_connection(route[0].host, route[0].port), timeout=5.0
+        )
+        transport = TCPByteChannel(reader, writer)
         try:
             if hops == 1:
                 exit_node = route[0]
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(exit_node.host, exit_node.port), timeout=5.0
-                )
                 hop1, t1 = await self._establish_hop(
-                    TCPByteChannel(reader, writer),
+                    transport,
                     exit_node,
                     target_host,
                     target_port,
@@ -460,14 +479,11 @@ class DVPNClient:
                 hop_channels.append(hop1)
                 timings["escrow_ms"] += t1["escrow_ms"]
                 timings["handshake_ms"] += t1["handshake_ms"]
-            elif hops == 2:
+            else:
                 relay_node, exit_node = route[0], route[1]
-                reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(relay_node.host, relay_node.port), timeout=5.0
-                )
                 # 外层洋葱：Client <-> Relay（指向 Exit）
                 hop1, t1 = await self._establish_hop(
-                    TCPByteChannel(reader, writer),
+                    transport,
                     relay_node,
                     exit_node.host,
                     exit_node.port,
@@ -490,8 +506,6 @@ class DVPNClient:
                 hop_channels.append(hop2)
                 timings["escrow_ms"] += t2["escrow_ms"]
                 timings["handshake_ms"] += t2["handshake_ms"]
-            else:
-                raise ValueError("Only 1-hop or 2-hop routes are supported")
 
             meta = {
                 "hops": hops,
@@ -503,9 +517,11 @@ class DVPNClient:
             }
             self._emit({"type": "TUNNEL_ESTABLISHED", **meta, "timestamp": time.time()})
             return hop_channels[-1], hop_channels, meta
-        except Exception:
-            for h in reversed(hop_channels):
-                await h.close()
+        except (Exception, asyncio.CancelledError):
+            if hop_channels:
+                await self.close_tunnel(hop_channels)
+            else:
+                await transport.close()
             raise
 
     async def close_tunnel(self, hop_channels: List[EncryptedHopChannel]) -> None:
@@ -568,10 +584,9 @@ class DVPNClient:
                 t_xfer_ms = (time.perf_counter() - t_xfer0) * 1000.0
 
                 total_bytes = sum(h.total_bytes for h in hop_channels)
-                receipts_sent = sum(h.receipts_sent for h in hop_channels)
                 await self.close_tunnel(hop_channels)
-                # 稍微让出事件循环，确保服务端完成最终微支付凭证上链结算
-                await asyncio.sleep(0.02)
+                if any(self.control_plane.escrows[h.session_id].status == "OPEN" for h in hop_channels):
+                    raise QuorumError("Tunnel settlement incomplete")
 
                 raw_resp = bytes(resp_buf)
                 header_part, _, body_part = raw_resp.partition(b"\r\n\r\n")
@@ -583,7 +598,7 @@ class DVPNClient:
                     "body": body_part,
                     "body_bytes": len(body_part),
                     "tunnel_bytes": total_bytes,
-                    "receipts_sent": receipts_sent + len(hop_channels),
+                    "receipts_sent": sum(h.receipts_sent for h in hop_channels),
                     "transfer_ms": round(t_xfer_ms, 3),
                     "total_ms": round((time.perf_counter() - t_start) * 1000.0, 3),
                     "route": meta["route"],
@@ -591,23 +606,18 @@ class DVPNClient:
                     "timings": meta["timings"],
                     "failover_events": failover_events,
                 }
-            except Exception as exc:
-                for h in reversed(hop_channels):
-                    await h.close()
-
-                if not auto_failover or attempt == 2:
+            except (Exception, asyncio.CancelledError) as exc:
+                await self.close_tunnel(hop_channels)
+                if isinstance(exc, (asyncio.CancelledError, QuorumError)) or not auto_failover or attempt == 2:
                     raise
 
                 # 标记失败节点并向区块链上报 QoS 故障（触发信誉扣分与质押罚没）
-                failed_node = active_route[0] if active_route else None
-                if failed_node is None:
-                    # 尝试识别第一个不可达的链上活跃节点
-                    for cand in self.control_plane.discover_nodes(active_only=True):
-                        if cand.address not in excluded:
-                            rtt = await self.probe_node_rtt(cand, timeout=0.4)
-                            if rtt is None:
-                                failed_node = cand
-                                break
+                # 双跳时出口也可能断线。仅处罚本次路径上复测不可达的节点。
+                failed_node = None
+                for cand in active_route or [h.provider_record for h in hop_channels]:
+                    if await self.probe_node_rtt(cand, timeout=0.4) is None:
+                        failed_node = cand
+                        break
                 if failed_node:
                     excluded.add(failed_node.address)
                     try:
@@ -628,7 +638,6 @@ class DVPNClient:
                     }
                     failover_events.append(ev)
                     self._emit(ev)
-                    await asyncio.sleep(0.02)
 
         raise RuntimeError("All failover attempts exhausted")
 

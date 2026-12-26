@@ -158,6 +158,7 @@ class Block:
     timestamp: float = field(default_factory=time.time)
     merkle_root: str = ""
     block_hash: str = ""
+    approvals: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         tx_hashes = [tx["tx_hash"] for tx in self.transactions]
@@ -220,7 +221,8 @@ class SessionEscrow:
     deposit: float
     price_per_mb: float
     created_at: float = field(default_factory=time.time)
-    status: str = "OPEN"  # OPEN, SETTLED, REFUNDED, SLASHED
+    status: str = "OPEN"  # OPEN, SETTLED, REFUNDED
+    accepted: bool = False  # 本地握手标记，节点接管后客户端不能单方撤销
     settled_bytes: int = 0
     settled_amount: float = 0.0
     highest_nonce: int = 0

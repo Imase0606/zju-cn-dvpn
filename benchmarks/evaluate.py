@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import platform
 import sys
 import time
 from pathlib import Path
@@ -29,6 +30,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from dvpn.blockchain.contracts import DVPNControlPlane
+from dvpn.blockchain.models import BandwidthReceipt, Identity, Transaction
 from dvpn.net.client import DVPNClient
 from dvpn.net.node import DVPNNode
 from dvpn.net.target_server import LocalTargetServer
@@ -41,196 +43,180 @@ plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
 plt.rcParams["axes.unicode_minus"] = False
 
 
-async def direct_http_download(host: str, port: int, size_bytes: int) -> float:
-    """无 VPN 加密直连下载耗时（ms）。"""
+SAMPLES = 10
+
+
+async def download(client: DVPNClient, target: LocalTargetServer, kb: int, hops: int) -> Dict:
+    """计时覆盖新建连接到释放资源。两种隧道同时计入节点发现和结算。"""
+    size = kb * 1024
+    path = f"/download?size={size}"
     t0 = time.perf_counter()
-    reader, writer = await asyncio.open_connection(host, port)
-    req = f"GET /download?size={size_bytes} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-    writer.write(req.encode("utf-8"))
-    await writer.drain()
-    data = await reader.read()
-    writer.close()
-    await writer.wait_closed()
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    assert len(data) >= size_bytes
-    return elapsed_ms
+    if hops:
+        res = await client.http_request(target.host, target.port, path=path, hops=hops,
+                                        auto_failover=False)
+        timings = res["timings"]
+        transfer = res["transfer_ms"]
+        body = res["body"]
+        status = res["status_line"]
+    else:
+        reader, writer = await asyncio.open_connection(target.host, target.port)
+        try:
+            start = time.perf_counter()
+            writer.write(f"GET {path} HTTP/1.1\r\nHost: {target.host}:{target.port}\r\n"
+                         "Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+            await writer.drain()
+            raw = await reader.read()
+            transfer = (time.perf_counter() - start) * 1000
+            head, _, body = raw.partition(b"\r\n\r\n")
+            status = head.split(b"\r\n")[0].decode()
+            timings = {"discover_ms": 0, "escrow_ms": 0, "handshake_ms": 0}
+        finally:
+            writer.close()
+            await writer.wait_closed()
+    total = (time.perf_counter() - t0) * 1000
+    if status != "HTTP/1.1 200 OK" or len(body) != size:
+        raise RuntimeError(f"Incomplete response: {status}, {len(body)} / {size} bytes")
+    return {**timings, "transfer_ms": round(transfer, 3), "total_ms": round(total, 3)}
+
+
+def measure_payments(cp: DVPNControlPlane, client: Identity, provider: Identity) -> Dict:
+    """独立计费实验。两组处理相同的 32 KiB 计费单位，均实际扣款，不传输网络载荷。"""
+    chain = cp.chain
+    price = cp.get_node_by_address(provider.address).price_per_mb
+    fee = price / 32
+    sc = {"data_mb": [1, 5, 10, 20, 50], "onchain_naive_txs": [], "state_channel_txs": [],
+          "naive_overhead_ms": [], "channel_overhead_ms": []}
+
+    def pay_frame():
+        balance = chain.get_balance(client.address)
+        if balance < fee:
+            raise ValueError("Insufficient funds")
+        chain.balances[client.address] = round(balance - fee, 8)
+        chain.balances[provider.address] = round(chain.get_balance(provider.address) + fee, 8)
+        return {"payout": fee}
+
+    for mb in sc["data_mb"]:
+        count = mb * 32
+        before = chain.get_balance(client.address)
+        height = len(chain.blocks)
+        start = time.perf_counter()
+        for seq in range(1, count + 1):
+            tx = Transaction("PAY_FRAME", client.address, client.public_hex,
+                             {"provider": provider.address, "frame": seq, "fee": fee},
+                             chain.next_nonce(client.address)).sign_with(client)
+            chain.commit_transaction(tx, pay_frame)
+        sc["naive_overhead_ms"].append(round((time.perf_counter() - start) * 1000, 3))
+        sc["onchain_naive_txs"].append(len(chain.blocks) - height)
+
+        middle = chain.get_balance(client.address)
+        height = len(chain.blocks)
+        start = time.perf_counter()
+        sid = cp.open_session_escrow(client, provider.address, deposit=max(1, mb * price))["session_id"]
+        for seq in range(1, count + 1):
+            receipt = BandwidthReceipt(sid, client.address, provider.address, seq * 32768,
+                                       round(seq * fee, 8), seq).sign_with(client)
+            if not receipt.verify_with_pubkey(client.public_hex):
+                raise RuntimeError("Invalid receipt")
+        cp.settle_session(provider, receipt)
+        sc["channel_overhead_ms"].append(round((time.perf_counter() - start) * 1000, 3))
+        sc["state_channel_txs"].append(len(chain.blocks) - height)
+        after = chain.get_balance(client.address)
+        expected = round(mb * price, 8)
+        if round(before - middle, 8) != expected or round(middle - after, 8) != expected:
+            raise RuntimeError("Payment mismatch")
+    return sc
 
 
 async def run_all_benchmarks() -> Dict:
-    control_plane = DVPNControlPlane()
+    cp = DVPNControlPlane()
     target = LocalTargetServer("127.0.0.1", 0)
-    await target.start()
-
-    # 构建低人为延迟的纯协议开销测试拓扑（真实反映加密、分帧与区块链状态通道开销）
     nodes: List[DVPNNode] = []
-    node_specs = [
-        ("Node-A", "Lab-East", 0.30, 0.0),
-        ("Node-B", "Lab-West", 0.35, 0.0),
-        ("Node-C", "Lab-North", 0.40, 0.0),
-    ]
-    for nid, reg, price, lat in node_specs:
-        n = DVPNNode(
-            node_id=nid,
-            control_plane=control_plane,
-            host="127.0.0.1",
-            port=0,
-            region=reg,
-            price_per_mb=price,
-            artificial_latency_ms=lat,
-            grace_window_bytes=512 * 1024,
-        )
-        await n.start(initial_mint=500.0)
-        nodes.append(n)
-
-    client = DVPNClient(
-        control_plane=control_plane,
-        label="Bench-Client",
-        initial_balance=5000.0,
-        receipt_interval_bytes=64 * 1024,
-    )
-
-    results: Dict = {}
-
+    cp.chain.start_validators()
     try:
-        # ---------- 实验 1：不同载荷大小下的吞吐量对比 ----------
-        print("[1/4] 正在测试吞吐量 (Direct vs 1-Hop vs 2-Hop Onion)...")
-        sizes_kb = [64, 256, 512, 1024, 2048]
-        direct_mbps, hop1_mbps, hop2_mbps = [], [], []
-        route1 = [control_plane.get_node_by_address(nodes[0].identity.address)]
-        route2 = [
-            control_plane.get_node_by_address(nodes[0].identity.address),
-            control_plane.get_node_by_address(nodes[1].identity.address),
-        ]
+        await target.start()
+        for name, price in [("Node-A", 0.30), ("Node-B", 0.35), ("Node-C", 0.40)]:
+            node = DVPNNode(node_id=name, control_plane=cp, price_per_mb=price,
+                            grace_window_bytes=512 * 1024)
+            await node.start(initial_mint=500.0)
+            nodes.append(node)
+        client = DVPNClient(cp, label="Bench-Client", initial_balance=5000.0,
+                            receipt_interval_bytes=64 * 1024)
+        results = {"environment": {"python": platform.python_version(), "os": platform.platform(),
+                                   "validators": 3, "samples": SAMPLES, "warmups": 1}}
+        print("[1/4] 完整请求吞吐量（含建连与结算）")
+        modes = ("direct", "hop1", "hop2")
+        sizes = [64, 256, 512, 1024, 2048]
+        tp = {"sizes_kb": sizes, "direct_mbps": [], "hop1_mbps": [], "hop2_mbps": [],
+              "samples_ms": {}}
+        for kb in sizes:
+            samples = {mode: [] for mode in modes}
+            for n in range(SAMPLES + 1):
+                for offset in range(3):
+                    hops = (n + offset) % 3
+                    row = await download(client, target, kb, hops)
+                    if n:
+                        samples[modes[hops]].append(row["total_ms"])
+            tp["samples_ms"][str(kb)] = samples
+            for mode in modes:
+                tp[f"{mode}_mbps"].append(round(kb * 8192 / np.mean(samples[mode]) / 1000, 2))
+        results["throughput"] = tp
 
-        for kb in sizes_kb:
-            size_b = kb * 1024
-            # 预热 + 取 3 次均值
-            d_times, h1_times, h2_times = [], [], []
-            for _ in range(3):
-                d_times.append(await direct_http_download(target.host, target.port, size_b))
-                r1 = await client.http_request(
-                    target.host, target.port, path=f"/download?size={size_b}", hops=1, preferred_route=route1
-                )
-                h1_times.append(r1["transfer_ms"])
-                r2 = await client.http_request(
-                    target.host, target.port, path=f"/download?size={size_b}", hops=2, preferred_route=route2
-                )
-                h2_times.append(r2["transfer_ms"])
+        print("[2/4] 4 KiB 请求时延分解")
+        latency = {"samples": {}}
+        for hops, mode in enumerate(modes):
+            await download(client, target, 4, hops)
+            rows = [await download(client, target, 4, hops) for _ in range(SAMPLES)]
+            latency["samples"][mode] = rows
+            means = {key.removesuffix("_ms"): round(np.mean([r[key] for r in rows]), 3)
+                     for key in rows[0]}
+            means["other"] = round(means["total"] - sum(means[k] for k in
+                                   ("discover", "escrow", "handshake", "transfer")), 3)
+            latency[mode] = means
+        results["latency_breakdown_ms"] = latency
 
-            bits = size_b * 8
-            direct_mbps.append(round(bits / (np.mean(d_times) / 1000.0) / 1e6, 2))
-            hop1_mbps.append(round(bits / (np.mean(h1_times) / 1000.0) / 1e6, 2))
-            hop2_mbps.append(round(bits / (np.mean(h2_times) / 1000.0) / 1e6, 2))
+        print("[3/4] 逐帧提交与签名凭证结算的实际计费开销")
+        results["state_channel"] = measure_payments(cp, client.identity, nodes[0].identity)
 
-        results["throughput"] = {
-            "sizes_kb": sizes_kb,
-            "direct_mbps": direct_mbps,
-            "hop1_mbps": hop1_mbps,
-            "hop2_mbps": hop2_mbps,
-        }
-
-        # ---------- 实验 2：连接建立与端到端时延分解 ----------
-        print("[2/4] 正在测试连接建立与端到端时延分解...")
-        h1_disc, h1_esc, h1_hs, h1_xfer = [], [], [], []
-        h2_disc, h2_esc, h2_hs, h2_xfer = [], [], [], []
-        direct_rtt = []
-
-        for _ in range(10):
-            direct_rtt.append(await direct_http_download(target.host, target.port, 4096))
-            r1 = await client.http_request(target.host, target.port, path="/download?size=4096", hops=1)
-            h1_disc.append(r1["timings"]["discover_ms"])
-            h1_esc.append(r1["timings"]["escrow_ms"])
-            h1_hs.append(r1["timings"]["handshake_ms"])
-            h1_xfer.append(r1["transfer_ms"])
-
-            r2 = await client.http_request(target.host, target.port, path="/download?size=4096", hops=2)
-            h2_disc.append(r2["timings"]["discover_ms"])
-            h2_esc.append(r2["timings"]["escrow_ms"])
-            h2_hs.append(r2["timings"]["handshake_ms"])
-            h2_xfer.append(r2["transfer_ms"])
-
-        results["latency_breakdown_ms"] = {
-            "direct_total": round(float(np.mean(direct_rtt)), 3),
-            "hop1": {
-                "discover": round(float(np.mean(h1_disc)), 3),
-                "escrow": round(float(np.mean(h1_esc)), 3),
-                "handshake": round(float(np.mean(h1_hs)), 3),
-                "transfer": round(float(np.mean(h1_xfer)), 3),
-            },
-            "hop2": {
-                "discover": round(float(np.mean(h2_disc)), 3),
-                "escrow": round(float(np.mean(h2_esc)), 3),
-                "handshake": round(float(np.mean(h2_hs)), 3),
-                "transfer": round(float(np.mean(h2_xfer)), 3),
-            },
-        }
-
-        # ---------- 实验 3：链下微支付状态通道 vs 逐帧上链交易开销 ----------
-        print("[3/4] 正在评估链下状态通道微支付扩展性...")
-        data_mb_list = [1, 5, 10, 20, 50]
-        # 假设每 32KB 一个数据帧：纯链上逐帧计费需要 (MB * 1024 / 32) = 32*MB 笔链上交易
-        onchain_naive_txs = [int(mb * 32) for mb in data_mb_list]
-        # 状态通道方案：无论传输多少 MB，整个会话仅需 2 笔链上交易（1 OpenEscrow + 1 SettleSession）
-        state_channel_txs = [2 for _ in data_mb_list]
-
-        # 实测单笔签名链上交易提交耗时（ms）
-        t_tx0 = time.perf_counter()
-        n_sample = 20
-        for _ in range(n_sample):
-            control_plane.report_node_qos(client.identity, nodes[2].identity.address, True, 2.0)
-        single_tx_ms = ((time.perf_counter() - t_tx0) * 1000.0) / n_sample
-
-        results["state_channel"] = {
-            "data_mb": data_mb_list,
-            "onchain_naive_txs": onchain_naive_txs,
-            "state_channel_txs": state_channel_txs,
-            "measured_single_tx_ms": round(single_tx_ms, 3),
-            "naive_overhead_ms": [round(t * single_tx_ms, 1) for t in onchain_naive_txs],
-            "channel_overhead_ms": [round(t * single_tx_ms, 1) for t in state_channel_txs],
-        }
-
-        # ---------- 实验 4：节点突发性宕机自动故障切换（Failover）连续性曲线 ----------
-        print("[4/4] 正在测试节点故障注入与自动重路由恢复曲线...")
-        seq_latencies = []
-        seq_nodes = []
-        crash_step = 6
-
-        for step in range(1, 16):
-            if step == crash_step:
+        print("[4/4] 节点故障与重试")
+        crash = 6
+        steps = list(range(1, 16))
+        failover = {"steps": steps, "crash_step": crash, "latencies_ms": [], "routes": [],
+                    "refunds": [], "retries": []}
+        primary = cp.get_node_by_address(nodes[0].identity.address)
+        for step in steps:
+            if step == crash:
                 await nodes[0].simulate_crash()
-            # 模拟客户端持续向最优节点发请求（宕机前走 Node-A，第 6 步发生宕机触发自动 Failover）
-            pref = [control_plane.get_node_by_address(nodes[0].identity.address)] if step <= crash_step else None
-            r = await client.http_request(
-                target.host,
-                target.port,
-                path=f"/echo?msg=step-{step}",
-                hops=1,
-                preferred_route=pref,
-                auto_failover=True,
-            )
-            seq_latencies.append(round(r["total_ms"], 2))
-            seq_nodes.append(r["route"][0])
-
-        await nodes[0].recover()
-        results["failover"] = {
-            "steps": list(range(1, 16)),
-            "crash_step": crash_step,
-            "latencies_ms": seq_latencies,
-            "routes": seq_nodes,
-        }
-
+            height = len(cp.chain.blocks)
+            r = await client.http_request(target.host, target.port, path=f"/echo?msg=step-{step}",
+                                          preferred_route=[primary] if step <= crash else None)
+            if json.loads(r["body"])["echo"] != f"step-{step}":
+                raise RuntimeError("Incorrect echo")
+            failover["latencies_ms"].append(r["total_ms"])
+            failover["routes"].append(r["route"][0])
+            failover["retries"].append(len(r["failover_events"]))
+            failover["refunds"].append(sum(b.transactions[0]["tx_type"] == "REFUND_SESSION"
+                                           for b in cp.chain.blocks[height:]))
+        results["failover"] = failover
+        if failover["retries"][crash - 1] != 1 or failover["routes"][crash - 1] == primary.node_id:
+            raise RuntimeError("Failover did not switch to a backup")
+        if any(e.status == "OPEN" for e in cp.escrows.values()) or not cp.chain.verify_chain():
+            raise RuntimeError("Unfinished sessions or invalid ledger")
+        tips = cp.chain.validators.tips
+        tip = cp.chain.blocks[-1]
+        if len(tips) != 3 or set(tips.values()) != {(tip.index, tip.block_hash)}:
+            raise RuntimeError("Replica mismatch")
+        results["ledger"] = {"height": tip.index, "synced_replicas": len(tips),
+                             "open_escrows": 0, "chain_valid": True}
     finally:
-        for n in nodes:
-            await n.stop()
+        for node in nodes:
+            await node.stop()
         await target.stop()
+        cp.chain.close()
 
-    # 保存原始数据
     with open(FIG_DIR / "benchmark_results.json", "w", encoding="utf-8") as f:
         json.dump(results, f, indent=2, ensure_ascii=False)
-
-    # 绘图
     plot_charts(results)
-    print(f"评估完成！全部 4 张高清图表及数据已保存至: {FIG_DIR}")
+    print(f"评测结果已保存至 {FIG_DIR}")
     return results
 
 
@@ -244,12 +230,13 @@ def plot_charts(res: Dict) -> None:
     b2 = ax.bar(x, tp["hop1_mbps"], width=w, label="1-Hop dVPN (AES-256-GCM)", color="#0284c7")
     b3 = ax.bar(x + w, tp["hop2_mbps"], width=w, label="2-Hop 洋葱 dVPN (双层加密)", color="#7c3aed")
     ax.set_xticks(x)
-    ax.set_xticklabels([f"{s} KB" for s in tp["sizes_kb"]])
+    ax.set_xticklabels([f"{s} KiB" for s in tp["sizes_kb"]])
     ax.set_ylabel("有效吞吐量 (Mbps)")
     ax.set_xlabel("测试载荷大小 (Payload Size)")
-    ax.set_title("图 1：不同载荷下 Direct 直连、单跳 dVPN 与双跳洋葱 dVPN 吞吐量对比")
+    ax.set_title("图 1　完整请求的有效吞吐量（含建连与连接释放）")
+    ax.margins(y=0.22)
     ax.grid(axis="y", linestyle="--", alpha=0.45)
-    ax.legend()
+    ax.legend(loc="upper left")
     for bars in (b1, b2, b3):
         for bar in bars:
             h = bar.get_height()
@@ -262,29 +249,26 @@ def plot_charts(res: Dict) -> None:
     # 图 2：端到端时延分解堆叠柱状图
     fig, ax = plt.subplots(figsize=(7.6, 4.8), dpi=180)
     lb = res["latency_breakdown_ms"]
-    labels = ["Direct 直连\n(4KB HTTP)", "1-Hop dVPN\n(链上发现+单跳握手)", "2-Hop 洋葱 dVPN\n(链上发现+双层握手)"]
-    disc = [0.0, lb["hop1"]["discover"], lb["hop2"]["discover"]]
-    escr = [0.0, lb["hop1"]["escrow"], lb["hop2"]["escrow"]]
-    hs = [0.0, lb["hop1"]["handshake"], lb["hop2"]["handshake"]]
-    xfer = [lb["direct_total"], lb["hop1"]["transfer"], lb["hop2"]["transfer"]]
-
+    labels = ["Direct 直连", "单跳隧道", "双跳隧道"]
+    modes = ("direct", "hop1", "hop2")
     x = np.arange(len(labels))
-    w = 0.48
-    p1 = ax.bar(x, disc, w, label="区块链节点发现 + RTT 探测", color="#0ea5e9")
-    p2 = ax.bar(x, escr, w, bottom=disc, label="链上押金锁定 (OpenEscrow)", color="#f59e0b")
-    b_hs = np.array(disc) + np.array(escr)
-    p3 = ax.bar(x, hs, w, bottom=b_hs, label="X25519 + Ed25519 加密握手", color="#8b5cf6")
-    b_xf = b_hs + np.array(hs)
-    p4 = ax.bar(x, xfer, w, bottom=b_xf, label="加密数据帧转发 (4KB)", color="#10b981")
-
-    totals = b_xf + np.array(xfer)
+    totals = np.zeros(len(labels))
+    for key, label, color in [
+        ("discover", "节点发现与探测", "#0ea5e9"),
+        ("escrow", "押金锁定", "#f59e0b"),
+        ("handshake", "握手与 CONNECT", "#8b5cf6"),
+        ("transfer", "HTTP 收发", "#10b981"),
+        ("other", "TCP 建连、关闭与清算等", "#475569"),
+    ]:
+        values = [lb[mode][key] for mode in modes]
+        ax.bar(x, values, 0.48, bottom=totals, label=label, color=color)
+        totals += values
     for idx, tot in enumerate(totals):
-        ax.text(idx, tot + 0.25, f"{tot:.2f} ms", ha="center", fontweight="bold", fontsize=9)
-
-    ax.set_xticks(x)
-    ax.set_xticklabels(labels)
+        ax.text(idx, tot + 0.2, f"{tot:.2f} ms", ha="center", fontweight="bold", fontsize=9)
+    ax.set_xticks(x, labels)
+    ax.set_ylim(0, max(totals) * 1.18)
     ax.set_ylabel("平均耗时 (ms)")
-    ax.set_title("图 2：dVPN 连接建立与端到端请求时延分解（10 次运行均值）")
+    ax.set_title(f"图 2　4 KiB 请求时延分解（{SAMPLES} 次均值）")
     ax.grid(axis="y", linestyle="--", alpha=0.45)
     ax.legend(loc="upper left")
     fig.tight_layout()
@@ -295,15 +279,16 @@ def plot_charts(res: Dict) -> None:
     fig, ax = plt.subplots(figsize=(8.0, 4.8), dpi=180)
     sc = res["state_channel"]
     ax.plot(sc["data_mb"], sc["onchain_naive_txs"], "o-", color="#ef4444", linewidth=2.2,
-            label="传统逐帧链上计费 (32KB/Tx)")
+            label="逐帧计费（每 32 KiB 一笔）")
     ax.plot(sc["data_mb"], sc["state_channel_txs"], "s-", color="#16a34a", linewidth=2.4,
-            label="本文链下微支付状态通道 (Open + Final Settle)")
+            label="链下凭证（单跳开通与结算）")
     ax.set_yscale("log")
-    ax.set_xlabel("单次 VPN 会话累计传输流量 (MB)")
+    ax.set_xlabel("单跳等效计费量 (MiB)")
     ax.set_ylabel("所需区块链交易笔数 (对数刻度)")
-    ax.set_title("图 3：链下微支付状态通道与逐帧链上计费的区块链交易开销对比")
+    ax.set_title("图 3　等量计费的实际交易数")
     ax.grid(True, which="both", linestyle="--", alpha=0.4)
-    ax.legend()
+    ax.set_ylim(0.8, 4500)
+    ax.legend(loc="center right")
     for xval, y1, y2 in zip(sc["data_mb"], sc["onchain_naive_txs"], sc["state_channel_txs"]):
         ax.annotate(f"{y1} Txs", (xval, y1), xytext=(0, 6), textcoords="offset points", ha="center", fontsize=8, color="#dc2626")
         ax.annotate(f"{y2} Txs", (xval, y2), xytext=(0, -13), textcoords="offset points", ha="center", fontsize=8, color="#15803d")
@@ -319,7 +304,7 @@ def plot_charts(res: Dict) -> None:
     ax.axvline(cs, color="#ef4444", linestyle="--", linewidth=1.6, label=f"第 {cs} 次请求: 主节点 Node-A 突发宕机")
     ax.scatter([cs], [fo["latencies_ms"][cs - 1]], color="#ef4444", s=95, zorder=5)
     ax.annotate(
-        f"自动重路由至 {fo['routes'][cs - 1]}\n总恢复耗时 {fo['latencies_ms'][cs - 1]:.1f} ms",
+        f"自动重路由至 {fo['routes'][cs - 1]}\n含重试的请求耗时 {fo['latencies_ms'][cs - 1]:.1f} ms",
         xy=(cs, fo["latencies_ms"][cs - 1]),
         xytext=(cs + 1.4, fo["latencies_ms"][cs - 1] * 0.92),
         arrowprops=dict(arrowstyle="->", color="#ef4444"),
@@ -328,9 +313,10 @@ def plot_charts(res: Dict) -> None:
     )
     ax.set_xlabel("连续加密 HTTP 请求序号")
     ax.set_ylabel("请求端到端总延迟 (ms)")
-    ax.set_title("图 4：主节点突发宕机时的去中心化自动故障切换（Auto-Failover）恢复表现")
+    ax.set_title("图 4　主节点断线前后的单跳请求时延")
     ax.set_xticks(fo["steps"])
     ax.grid(True, linestyle="--", alpha=0.45)
+    ax.set_ylim(0, max(fo["latencies_ms"]) * 1.28)
     ax.legend(loc="upper right")
     fig.tight_layout()
     fig.savefig(FIG_DIR / "fig4_failover_resilience.png")

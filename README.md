@@ -8,9 +8,10 @@
 针对传统中心化 VPN 面临的**单点故障（SPOF）**、**中心化节点目录与日志隐私风险**、**缺乏开放节点激励机制**三大痛点，本项目设计并实现了一套**控制平面与数据平面分离**的去中心化 VPN（dVPN）原型系统：
 
 1. **区块链控制平面（`dvpn/blockchain/`）**：
-   - **去中心化身份与账本（`chain.py` / `models.py`）**：基于 `Ed25519` 公私钥对派生去中心化地址，结合 `Merkle Root` 与 `SHA-256` 区块哈希链实现防篡改账本。
-   - **节点质押注册合约（`NodeRegistryContract`）**：服务节点必须质押最低门限 Token（防女巫攻击 Sybil Resistance）并将公钥与端点注册上链，彻底消除中心化目录服务器与 CA 依赖。
-   - **链下微支付状态通道合约（`SessionEscrowContract`）**：客户端建连前在链上锁定押金，隧道通信期间按流量周期性向节点发送 `Ed25519` 签名递增流量凭证（`BandwidthReceipt`）；会话结束时仅需提交最后一张最高额度凭证上链一键结算，**将链上交易数量从 $O(N)$ 降至常数 $O(1)$（仅 2 笔/会话）**。
+   - **去中心化身份与账本（`chain.py` / `models.py`）**：由协调进程负责交易排序和执行合约，三个本地子进程各自校验签名、Nonce、Merkle 根和前驱哈希。至少两个验证者签名后才允许执行，已提交区块同步到各副本。
+   - **节点质押注册合约（`NodeRegistryContract`）**：服务节点必须质押最低门限 Token（防女巫攻击 Sybil Resistance）并将公钥与端点注册上链，供客户端选路和核对节点公钥。
+   - **链下微支付状态通道合约（`SessionEscrowContract`）**：客户端建连前在链上锁定押金，隧道通信期间按流量周期性向节点发送 `Ed25519` 签名递增流量凭证（`BandwidthReceipt`）；会话结束时仅需提交最后一张最高额度凭证上链一键结算，**将链上交易数量从 $O(N)$ 降至常数 $O(1)$（成功时每跳 2 笔，双跳共 4 笔）**。
+   - **异常清算**：握手被接管前可由客户端撤销，接管后由指定节点提交有效凭证结算，无凭证则退还押金。重复退款会被拒绝。
    - **QoS 信誉与质押罚没合约（`ReputationContract`）**：客户端上报异常掉线节点后，合约自动扣减信誉分并罚没部分质押金（Slashing）。
 
 2. **现代密码学数据平面（`dvpn/net/`）**：
@@ -24,6 +25,8 @@
    - 一键运行自动化性能基准评测，生成吞吐量、时延分解、状态通道扩展性与故障切换恢复 4 张高清图表。
 
 ---
+
+**实验边界**：客户端、转发节点和靶机通过本机 TCP 通信。项目提供 HTTP 代理及流式接口，不接管系统 IP 路由。三个验块进程使用独立内存，协调进程持有实验密钥和合约状态。该模型依赖可信协调进程，不具备跨主机容错或持久化恢复能力。
 
 ## 二、 环境搭建（专用 Conda 环境）
 
@@ -42,7 +45,7 @@ pip install -r requirements.txt
 
 ## 三、 快速运行
 
-### 1. 一键启动 Web 可视化控制台（推荐用于 15 分钟课堂 Demo）
+### 1. 启动本地实验集群
 ```bash
 conda activate dvpn
 python run_demo.py --port 8080
@@ -57,7 +60,9 @@ python run_demo.py --port 8080
 ### 2. 运行全部单元测试与端到端集成测试
 ```bash
 conda activate dvpn
-pytest -v
+python -m pytest -v
+# 单独验证验块进程停机、拒写和恢复补链
+python -m pytest -v tests/test_blockchain_contracts.py -k validator_quorum
 ```
 
 ### 3. 运行自动化性能基准评测并生成图表
@@ -65,7 +70,7 @@ pytest -v
 conda activate dvpn
 python benchmarks/evaluate.py
 ```
-运行后将在 `docs/figures/` 目录输出 4 张实验图表及 `benchmark_results.json` 原始数据。
+该命令会覆盖 `docs/figures/` 下的 4 张图表和 `benchmark_results.json`，报告中的数值对应随附的实测记录。每种网络模式预热一次、采样十次，统计含建连和关闭的完整请求耗时。计费实验独立执行逐帧付款与状态通道交易，50 MiB 表示等效计费量。复测时请保留原始数据，图表依赖系统中文字体。
 
 ---
 
@@ -73,15 +78,14 @@ python benchmarks/evaluate.py
 
 ```text
 ├── dvpn/
-│   ├── blockchain/          # 区块链账本、Ed25519 交易模型、质押/微支付/信誉智能合约
+│   ├── blockchain/          # 账本、validators.py 多进程验块、交易模型与合约
 │   ├── net/                 # X25519/AES-256-GCM 加密、线协议、节点服务端、智能选路客户端、本地靶机
 │   └── dashboard/           # 虚拟集群编排、异步 HTTP 服务器、Web 实时可视化控制台
 ├── tests/                   # 密码学、智能合约与端到端隧道/故障切换自动化测试
 ├── benchmarks/              # 自动化性能评估与 Matplotlib 绘图脚本
 ├── docs/
 │   ├── figures/             # 评测自动生成的 4 张高清性能分析图
-│   ├── 实验报告-基于区块链的去中心化VPN.md
-│   └── Presentation_PPT大纲与15分钟演示脚本.md
+│   └── 实验报告-基于区块链的去中心化VPN.md
 ├── run_demo.py              # 一键演示启动器
 ├── environment.yml          # Conda 专用环境配置
 └── requirements.txt         # Python 依赖列表

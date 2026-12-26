@@ -159,6 +159,7 @@ class DVPNNode:
         write_lock = asyncio.Lock()
 
         session_id = 0
+        accepted = False
         latest_receipt: Optional[BandwidthReceipt] = None
         target_writer: Optional[asyncio.StreamWriter] = None
 
@@ -227,6 +228,7 @@ class DVPNNode:
             if (
                 not escrow
                 or escrow.status != "OPEN"
+                or escrow.accepted
                 or escrow.provider_addr != self.identity.address
                 or escrow.client_addr != client_addr
                 or escrow.client_pubkey != client_pubkey
@@ -240,6 +242,8 @@ class DVPNNode:
                     ),
                 )
                 return
+
+            escrow.accepted = accepted = True
 
             # 4. 生成临时 X25519 密钥对，派生前向安全双向 AES-256-GCM 密钥
             server_eph = EphemeralX25519()
@@ -527,17 +531,20 @@ class DVPNNode:
                 except Exception:
                     pass
 
-            # 会话结束：如果收到了有效的链下微支付凭证且未模拟宕机，则自动提交上链一键结算
-            if latest_receipt is not None and not self.crashed:
+            # 仅清理本连接验证并接管的会话。模拟断线后仍可由本地节点完成清算。
+            if accepted:
                 try:
-                    esc = self.control_plane.escrows.get(latest_receipt.session_id)
-                    if esc and esc.status == "OPEN":
+                    if latest_receipt is None:
+                        self.control_plane.refund_session(self.identity, session_id)
+                    else:
                         self.control_plane.settle_session(self.identity, latest_receipt)
                         self.settled_sessions += 1
-                except Exception:
-                    pass
+                except (ValueError, RuntimeError) as exc:
+                    self._emit_inspector({"type": "SETTLEMENT_FAILED", "session_id": session_id,
+                                          "reason": str(exc), "timestamp": time.time()})
+                    accepted = False
             # 向客户端回复 CLOSE-ACK，确保客户端在收到确认后再关闭外层洋葱通道
-            if not self.crashed and session_id > 0:
+            if not self.crashed and accepted:
                 try:
                     async with write_lock:
                         await write_frame(channel, Frame(FrameType.CLOSE, session_id, 0, b""))

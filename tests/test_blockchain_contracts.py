@@ -4,6 +4,7 @@ import pytest
 
 from dvpn.blockchain.contracts import DVPNControlPlane
 from dvpn.blockchain.models import BandwidthReceipt, Identity
+from dvpn.blockchain.validators import QuorumError
 
 
 def test_staking_sybil_resistance_and_discovery():
@@ -74,3 +75,68 @@ def test_offchain_micropayment_receipt_settlement_and_forgery_rejection():
     assert cp.chain.get_balance(provider.address) == 52.0  # 150 - 100 stake + 2 payout
     assert cp.chain.get_balance(client.address) == 98.0  # 100 - 10 + 8 refund
     assert cp.chain.verify_chain() is True
+    with pytest.raises(ValueError, match="not open"):
+        cp.refund_session(client, sid)
+
+
+def test_refund_requires_authority_and_cannot_be_replayed():
+    cp = DVPNControlPlane()
+    provider, client = Identity(), Identity()
+    cp.chain.mint(provider.address, 100)
+    cp.chain.mint(client.address, 10)
+    cp.register_node(provider, "Node-A", "127.0.0.1", 9100)
+    sid = cp.open_session_escrow(client, provider.address)["session_id"]
+    with pytest.raises(ValueError, match="Unauthorized"):
+        cp.refund_session(Identity(), sid)
+    cp.escrows[sid].accepted = True
+    with pytest.raises(ValueError, match="Unauthorized"):
+        cp.refund_session(client, sid)
+    cp.refund_session(provider, sid)
+    with pytest.raises(ValueError, match="not open"):
+        cp.refund_session(provider, sid)
+    assert cp.chain.get_balance(client.address) == 10
+    assert cp.chain.blocks[-1].transactions[0]["tx_type"] == "REFUND_SESSION"
+
+
+def test_validator_quorum_catchup_and_audit():
+    cp = DVPNControlPlane()
+    chain = cp.chain
+    provider, client = Identity(), Identity()
+    chain.mint(provider.address, 100)
+    chain.mint(client.address, 10)
+    chain.start_validators()
+    validators = chain.validators
+    try:
+        with pytest.raises(ValueError, match="Sybil-resistance"):
+            cp.register_node(provider, "Node-A", "127.0.0.1", 9100, stake=1)
+        cp.register_node(provider, "Node-A", "127.0.0.1", 9100)
+        assert len(chain.blocks[-1].approvals) == 3
+        validators.stop(0)
+        sid = cp.open_session_escrow(client, provider.address)["session_id"]
+        assert len(chain.blocks[-1].approvals) == 2
+        validators.stop(1)
+        with pytest.raises(QuorumError):
+            cp.refund_session(client, sid)
+        assert chain.get_balance(client.address) == 0
+        assert cp.escrows[sid].status == "OPEN"
+        assert chain.next_nonce(client.address) == 2
+        assert len(chain.blocks) == 3
+        validators.start(0)
+        cp.refund_session(client, sid)
+        validators.start(1)
+        assert validators.tips == {i: (3, chain.blocks[-1].block_hash) for i in range(3)}
+        assert chain.get_balance(client.address) == 10
+        assert chain.verify_chain()
+        chain.blocks[-1].approvals.popitem()
+        assert not chain.verify_chain()
+    finally:
+        chain.close()
+
+
+def test_chain_audit_checks_transaction_payload():
+    cp = DVPNControlPlane()
+    provider = Identity()
+    cp.chain.mint(provider.address, 100)
+    cp.register_node(provider, "Node-A", "127.0.0.1", 9100)
+    cp.chain.blocks[-1].transactions[0]["payload"]["stake"] = 200
+    assert not cp.chain.verify_chain()

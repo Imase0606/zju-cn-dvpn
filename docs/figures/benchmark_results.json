@@ -1,4 +1,11 @@
 {
+  "environment": {
+    "python": "3.11.18",
+    "os": "Windows-10-10.0.26300-SP0",
+    "validators": 3,
+    "samples": 10,
+    "warmups": 1
+  },
   "throughput": {
     "sizes_kb": [
       64,
@@ -8,40 +15,461 @@
       2048
     ],
     "direct_mbps": [
-      284.74,
-      285.48,
-      1057.23,
-      1031.78,
-      475.6
+      219.77,
+      353.22,
+      349.37,
+      513.28,
+      947.8
     ],
     "hop1_mbps": [
-      175.82,
-      232.26,
-      224.54,
-      215.82,
-      146.74
+      23.21,
+      58.0,
+      71.17,
+      93.8,
+      168.73
     ],
     "hop2_mbps": [
-      102.75,
-      111.55,
-      119.84,
-      113.62,
-      79.13
-    ]
+      12.57,
+      32.72,
+      35.45,
+      52.42,
+      94.49
+    ],
+    "samples_ms": {
+      "64": {
+        "direct": [
+          2.387,
+          2.37,
+          2.247,
+          2.46,
+          2.139,
+          2.245,
+          2.381,
+          2.215,
+          2.557,
+          2.855
+        ],
+        "hop1": [
+          21.726,
+          21.745,
+          22.622,
+          22.92,
+          24.221,
+          22.748,
+          23.147,
+          22.546,
+          22.518,
+          21.691
+        ],
+        "hop2": [
+          41.935,
+          41.415,
+          41.011,
+          43.792,
+          43.845,
+          41.774,
+          42.765,
+          39.115,
+          39.009,
+          42.518
+        ]
+      },
+      "256": {
+        "direct": [
+          4.472,
+          4.735,
+          4.35,
+          4.674,
+          4.635,
+          4.037,
+          4.441,
+          18.841,
+          4.924,
+          4.263
+        ],
+        "hop1": [
+          34.653,
+          35.163,
+          36.262,
+          36.134,
+          35.905,
+          36.709,
+          32.974,
+          43.408,
+          35.03,
+          35.321
+        ],
+        "hop2": [
+          64.972,
+          65.963,
+          63.986,
+          61.452,
+          65.305,
+          60.462,
+          62.891,
+          64.751,
+          65.575,
+          65.589
+        ]
+      },
+      "512": {
+        "direct": [
+          7.518,
+          15.996,
+          28.109,
+          19.962,
+          7.745,
+          8.518,
+          6.874,
+          8.936,
+          9.067,
+          7.33
+        ],
+        "hop1": [
+          54.646,
+          65.013,
+          53.601,
+          55.49,
+          58.81,
+          73.986,
+          63.404,
+          56.753,
+          52.938,
+          54.655
+        ],
+        "hop2": [
+          95.657,
+          191.051,
+          102.343,
+          140.459,
+          106.047,
+          125.838,
+          109.779,
+          109.038,
+          98.701,
+          104.116
+        ]
+      },
+      "1024": {
+        "direct": [
+          17.58,
+          25.502,
+          14.977,
+          14.682,
+          16.041,
+          19.143,
+          26.077,
+          10.539,
+          10.748,
+          8.142
+        ],
+        "hop1": [
+          104.906,
+          118.204,
+          127.339,
+          130.517,
+          92.64,
+          73.454,
+          66.882,
+          61.994,
+          66.062,
+          52.352
+        ],
+        "hop2": [
+          205.76,
+          248.794,
+          193.326,
+          217.452,
+          164.144,
+          154.185,
+          114.658,
+          110.488,
+          94.209,
+          97.149
+        ]
+      },
+      "2048": {
+        "direct": [
+          28.409,
+          13.63,
+          17.716,
+          14.851,
+          13.462,
+          17.64,
+          14.681,
+          12.683,
+          12.549,
+          31.391
+        ],
+        "hop1": [
+          151.819,
+          87.877,
+          99.695,
+          96.407,
+          85.016,
+          80.703,
+          81.775,
+          82.192,
+          144.863,
+          83.978
+        ],
+        "hop2": [
+          258.091,
+          234.838,
+          192.345,
+          165.727,
+          152.663,
+          154.478,
+          158.101,
+          151.386,
+          152.593,
+          155.254
+        ]
+      }
+    }
   },
   "latency_breakdown_ms": {
-    "direct_total": 3.423,
+    "samples": {
+      "direct": [
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.248,
+          "total_ms": 0.657
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.233,
+          "total_ms": 0.595
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.221,
+          "total_ms": 0.569
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.226,
+          "total_ms": 0.581
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.235,
+          "total_ms": 0.6
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.218,
+          "total_ms": 0.569
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.344,
+          "total_ms": 0.836
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.239,
+          "total_ms": 0.721
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.231,
+          "total_ms": 0.604
+        },
+        {
+          "discover_ms": 0,
+          "escrow_ms": 0,
+          "handshake_ms": 0,
+          "transfer_ms": 0.217,
+          "total_ms": 0.569
+        }
+      ],
+      "hop1": [
+        {
+          "discover_ms": 1.647,
+          "escrow_ms": 1.459,
+          "handshake_ms": 1.651,
+          "transfer_ms": 0.7,
+          "total_ms": 8.12
+        },
+        {
+          "discover_ms": 2.065,
+          "escrow_ms": 1.459,
+          "handshake_ms": 2.144,
+          "transfer_ms": 0.585,
+          "total_ms": 9.167
+        },
+        {
+          "discover_ms": 1.719,
+          "escrow_ms": 1.688,
+          "handshake_ms": 1.541,
+          "transfer_ms": 0.579,
+          "total_ms": 8.673
+        },
+        {
+          "discover_ms": 1.709,
+          "escrow_ms": 1.297,
+          "handshake_ms": 1.588,
+          "transfer_ms": 0.615,
+          "total_ms": 8.349
+        },
+        {
+          "discover_ms": 1.661,
+          "escrow_ms": 1.495,
+          "handshake_ms": 1.614,
+          "transfer_ms": 0.641,
+          "total_ms": 7.972
+        },
+        {
+          "discover_ms": 1.595,
+          "escrow_ms": 1.344,
+          "handshake_ms": 1.417,
+          "transfer_ms": 0.601,
+          "total_ms": 7.549
+        },
+        {
+          "discover_ms": 1.916,
+          "escrow_ms": 1.558,
+          "handshake_ms": 1.504,
+          "transfer_ms": 0.602,
+          "total_ms": 8.236
+        },
+        {
+          "discover_ms": 1.802,
+          "escrow_ms": 1.459,
+          "handshake_ms": 1.333,
+          "transfer_ms": 0.643,
+          "total_ms": 8.073
+        },
+        {
+          "discover_ms": 1.837,
+          "escrow_ms": 1.358,
+          "handshake_ms": 1.362,
+          "transfer_ms": 0.592,
+          "total_ms": 7.703
+        },
+        {
+          "discover_ms": 1.571,
+          "escrow_ms": 1.241,
+          "handshake_ms": 1.311,
+          "transfer_ms": 0.59,
+          "total_ms": 7.238
+        }
+      ],
+      "hop2": [
+        {
+          "discover_ms": 1.709,
+          "escrow_ms": 2.725,
+          "handshake_ms": 3.764,
+          "transfer_ms": 0.883,
+          "total_ms": 14.077
+        },
+        {
+          "discover_ms": 1.608,
+          "escrow_ms": 2.803,
+          "handshake_ms": 3.452,
+          "transfer_ms": 0.916,
+          "total_ms": 13.939
+        },
+        {
+          "discover_ms": 1.684,
+          "escrow_ms": 2.655,
+          "handshake_ms": 3.312,
+          "transfer_ms": 0.899,
+          "total_ms": 14.071
+        },
+        {
+          "discover_ms": 1.646,
+          "escrow_ms": 2.527,
+          "handshake_ms": 3.526,
+          "transfer_ms": 0.938,
+          "total_ms": 13.79
+        },
+        {
+          "discover_ms": 1.582,
+          "escrow_ms": 2.561,
+          "handshake_ms": 3.317,
+          "transfer_ms": 0.922,
+          "total_ms": 15.233
+        },
+        {
+          "discover_ms": 2.136,
+          "escrow_ms": 3.724,
+          "handshake_ms": 3.803,
+          "transfer_ms": 0.936,
+          "total_ms": 16.161
+        },
+        {
+          "discover_ms": 1.771,
+          "escrow_ms": 3.341,
+          "handshake_ms": 3.394,
+          "transfer_ms": 0.925,
+          "total_ms": 14.683
+        },
+        {
+          "discover_ms": 1.673,
+          "escrow_ms": 2.638,
+          "handshake_ms": 3.29,
+          "transfer_ms": 1.048,
+          "total_ms": 14.221
+        },
+        {
+          "discover_ms": 1.646,
+          "escrow_ms": 2.692,
+          "handshake_ms": 3.615,
+          "transfer_ms": 0.947,
+          "total_ms": 14.64
+        },
+        {
+          "discover_ms": 1.66,
+          "escrow_ms": 2.759,
+          "handshake_ms": 3.158,
+          "transfer_ms": 0.902,
+          "total_ms": 13.622
+        }
+      ]
+    },
+    "direct": {
+      "discover": 0.0,
+      "escrow": 0.0,
+      "handshake": 0.0,
+      "transfer": 0.241,
+      "total": 0.63,
+      "other": 0.389
+    },
     "hop1": {
-      "discover": 5.826,
-      "escrow": 0.605,
-      "handshake": 3.609,
-      "transfer": 1.726
+      "discover": 1.752,
+      "escrow": 1.436,
+      "handshake": 1.546,
+      "transfer": 0.615,
+      "total": 8.108,
+      "other": 2.759
     },
     "hop2": {
-      "discover": 6.894,
-      "escrow": 0.977,
-      "handshake": 8.443,
-      "transfer": 2.773
+      "discover": 1.712,
+      "escrow": 2.843,
+      "handshake": 3.463,
+      "transfer": 0.932,
+      "total": 14.444,
+      "other": 5.494
     }
   },
   "state_channel": {
@@ -66,20 +494,19 @@
       2,
       2
     ],
-    "measured_single_tx_ms": 0.343,
     "naive_overhead_ms": [
-      11.0,
-      54.8,
-      109.6,
-      219.3,
-      548.2
+      37.008,
+      188.324,
+      380.952,
+      821.724,
+      1934.239
     ],
     "channel_overhead_ms": [
-      0.7,
-      0.7,
-      0.7,
-      0.7,
-      0.7
+      6.026,
+      21.811,
+      40.316,
+      76.811,
+      193.633
     ]
   },
   "failover": {
@@ -102,21 +529,21 @@
     ],
     "crash_step": 6,
     "latencies_ms": [
-      38.63,
-      31.07,
-      30.13,
-      45.5,
-      31.03,
-      75.77,
-      46.18,
-      45.65,
-      44.45,
-      45.89,
-      45.87,
-      45.06,
-      46.7,
-      44.92,
-      45.62
+      7.204,
+      7.202,
+      6.291,
+      6.322,
+      6.251,
+      13.649,
+      7.843,
+      8.954,
+      8.382,
+      7.907,
+      8.144,
+      7.644,
+      7.841,
+      8.801,
+      8.703
     ],
     "routes": [
       "Node-A",
@@ -134,6 +561,46 @@
       "Node-B",
       "Node-B",
       "Node-B"
+    ],
+    "refunds": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "retries": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
     ]
+  },
+  "ledger": {
+    "height": 3194,
+    "synced_replicas": 3,
+    "open_escrows": 0,
+    "chain_valid": true
   }
 }

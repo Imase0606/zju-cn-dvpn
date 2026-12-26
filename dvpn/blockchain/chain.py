@@ -10,6 +10,7 @@ import time
 from typing import Any, Callable, Dict, List, Optional
 
 from .models import Block, Identity, Transaction, compute_merkle_root
+from .validators import Validators, valid_block
 
 
 class Blockchain:
@@ -32,6 +33,17 @@ class Blockchain:
             timestamp=time.time(),
         )
         self.blocks.append(genesis)
+        self._genesis_hash = genesis.block_hash
+        self.validators: Optional[Validators] = None
+
+    def start_validators(self) -> None:
+        if len(self.blocks) != 1 or self.validators is not None:
+            raise RuntimeError("Start validators before the first transaction")
+        self.validators = Validators(self.blocks)
+
+    def close(self) -> None:
+        if self.validators:
+            self.validators.close()
 
     def add_listener(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         with self._lock:
@@ -76,10 +88,6 @@ class Blockchain:
             if tx.nonce != expected_nonce:
                 raise ValueError(f"Invalid nonce: expected {expected_nonce}, got {tx.nonce}")
 
-            # 执行合约状态转换（如失败则抛异常，不会写入链上）
-            result = state_transition()
-            self.nonces[tx.sender] = tx.nonce
-
             prev = self.blocks[-1]
             block = Block(
                 index=prev.index + 1,
@@ -87,7 +95,14 @@ class Blockchain:
                 transactions=[tx.to_dict()],
                 validator=self.validator.address,
             )
+            # 先取得验块签名，再执行合约。验证者只有收到已提交的区块后才推进高度。
+            if self.validators:
+                self.validators.approve(block)
+            result = state_transition()
+            self.nonces[tx.sender] = tx.nonce
             self.blocks.append(block)
+            if self.validators:
+                self.validators.publish(block)
 
             event = {
                 "type": "BLOCK_MINED",
@@ -112,14 +127,19 @@ class Blockchain:
         with self._lock:
             if not self.blocks:
                 return False
-            for i, blk in enumerate(self.blocks):
-                tx_hashes = [t["tx_hash"] for t in blk.transactions]
-                if blk.merkle_root != compute_merkle_root(tx_hashes):
+            genesis = self.blocks[0]
+            if (
+                genesis.transactions or genesis.merkle_root != compute_merkle_root([])
+                or genesis.block_hash != self._genesis_hash or genesis.compute_hash() != self._genesis_hash
+            ):
+                return False
+            keys = set(self.validators.keys) if self.validators else set()
+            nonces = {}
+            for prev, blk in zip(self.blocks, self.blocks[1:]):
+                if not valid_block(blk, prev, nonces, keys):
                     return False
-                if blk.block_hash != blk.compute_hash():
-                    return False
-                if i > 0 and blk.prev_hash != self.blocks[i - 1].block_hash:
-                    return False
+                tx = blk.transactions[0]
+                nonces[tx["sender"]] = tx["nonce"]
             return True
 
     def get_recent_blocks(self, limit: int = 15) -> List[Dict[str, Any]]:
@@ -134,5 +154,8 @@ class Blockchain:
                 "total_blocks": len(self.blocks),
                 "total_transactions": total_txs,
                 "chain_valid": self.verify_chain(),
+                "validator_heights": {
+                    i: tip[0] for i, tip in self.validators.tips.items()
+                } if self.validators else {},
                 "latest_hash": self.blocks[-1].block_hash,
             }

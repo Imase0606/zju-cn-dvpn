@@ -3,6 +3,8 @@
 import asyncio
 import json
 
+import pytest
+
 from dvpn.dashboard.cluster import DVPNCluster
 
 
@@ -12,12 +14,15 @@ def test_e2e_single_hop_and_two_hop_onion_and_settlement():
         await cluster.start(proxy_port=0)
         try:
             # 1. 测试 1-Hop 加密隧道传输与链上自动结算
+            chain = cluster.control_plane.chain
+            height = len(chain.blocks)
             r1 = await cluster.send_demo_request("SingleHopTest", hops=1)
             assert r1["ok"] is True
             assert len(r1["route"]) == 1
             assert r1["response"]["echo"] == "SingleHopTest"
             sid1 = r1["session_ids"][0]
             assert cluster.control_plane.escrows[sid1].status == "SETTLED"
+            assert len(chain.blocks) == height + 2
 
             # 2. 测试 2-Hop 双层洋葱加密隧道（Relay + Exit）
             r2 = await cluster.send_demo_request("TwoHopOnionTest", hops=2)
@@ -27,6 +32,9 @@ def test_e2e_single_hop_and_two_hop_onion_and_settlement():
             assert r2["response"]["echo"] == "TwoHopOnionTest"
             for sid in r2["session_ids"]:
                 assert cluster.control_plane.escrows[sid].status == "SETTLED"
+            assert len(chain.blocks) == height + 2 + 4
+            tip = chain.blocks[-1]
+            assert chain.validators.tips == {i: (tip.index, tip.block_hash) for i in range(3)}
 
             # 3. 测试大文件流（128 KB）1-Hop 与 2-Hop 洋葱多张链下微支付凭证
             r3 = await cluster.send_demo_request(hops=1, download_kb=128)
@@ -56,18 +64,22 @@ def test_e2e_anti_freeloader_payment_enforcement():
             res = await cluster.demo_freeloader_attack()
             assert res["blocked"] is True
             assert "PAYMENT_REQUIRED" in res["reason"]
+            cp = cluster.control_plane
+            assert [e.status for e in cp.escrows.values()] == ["REFUNDED"]
+            assert cp.chain.get_balance(cluster.client.identity.address) == 500.0
         finally:
             await cluster.stop()
 
     asyncio.run(run())
 
 
-def test_e2e_automatic_failover_and_reputation_slashing():
+@pytest.mark.parametrize("hops", [1, 2])
+def test_e2e_automatic_failover_and_reputation_slashing(hops):
     async def run():
         cluster = DVPNCluster()
         await cluster.start(proxy_port=0)
         try:
-            res = await cluster.demo_failover(hops=1)
+            res = await cluster.demo_failover(hops=hops)
             assert res["ok"] is True
             crashed_id = res["crashed_primary"]
             assert crashed_id not in res["recovered_route"]
@@ -80,6 +92,37 @@ def test_e2e_automatic_failover_and_reputation_slashing():
             assert rec is not None
             assert rec.reputation < 85.0
             assert rec.stake < crashed_node.stake
+            cp = cluster.control_plane
+            escrows = list(cp.escrows.values())
+            assert [e.status for e in escrows] == ["REFUNDED"] + ["SETTLED"] * hops
+            assert cp.chain.get_balance(cluster.client.identity.address) == round(
+                500.0 - sum(e.settled_amount for e in escrows), 8
+            )
+        finally:
+            await cluster.stop()
+
+    asyncio.run(run())
+
+
+def test_e2e_exit_failure_refunds_inner_hop_and_preserves_relay_stake():
+    async def run():
+        cluster = DVPNCluster()
+        await cluster.start(proxy_port=0)
+        try:
+            cp = cluster.control_plane
+            relay, exit_node = cp.discover_nodes()[:2]
+            stake = relay.stake
+            await cluster.nodes[exit_node.node_id].simulate_crash()
+            result = await cluster.client.http_request(
+                cluster.target.host, cluster.target.port, path="/echo?msg=retry",
+                hops=2, preferred_route=[relay, exit_node],
+            )
+            assert json.loads(result["body"])["echo"] == "retry"
+            assert result["failover_events"][0]["failed_node"] == exit_node.node_id
+            assert relay.stake == stake
+            assert [e.status for e in cp.escrows.values()] == [
+                "SETTLED", "REFUNDED", "SETTLED", "SETTLED"
+            ]
         finally:
             await cluster.stop()
 

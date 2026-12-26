@@ -47,6 +47,7 @@ class DVPNCluster:
             self.event_logs.appendleft(event)
 
     async def start(self, proxy_port: int = 10808) -> None:
+        self.control_plane.chain.start_validators()
         await self.target.start()
 
         specs = [
@@ -91,6 +92,7 @@ class DVPNCluster:
         for n in self.nodes.values():
             await n.stop()
         await self.target.stop()
+        self.control_plane.chain.close()
 
     async def send_demo_request(
         self,

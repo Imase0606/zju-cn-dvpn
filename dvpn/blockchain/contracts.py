@@ -205,6 +205,26 @@ class DVPNControlPlane:
         res["session_id"] = session_id
         return res
 
+    def refund_session(self, signer: Identity, session_id: int) -> Dict[str, Any]:
+        """握手前由客户端撤销，握手通过后只有指定节点可放弃收款。"""
+        tx = self._build_signed_tx(signer, "REFUND_SESSION", {"session_id": session_id})
+
+        def apply_state() -> Dict[str, Any]:
+            with self._lock:
+                escrow = self.escrows.get(session_id)
+                if not escrow or escrow.status != "OPEN":
+                    raise ValueError("Escrow is not open")
+                owner = escrow.provider_addr if escrow.accepted else escrow.client_addr
+                if signer.address != owner:
+                    raise ValueError("Unauthorized refund")
+                addr = escrow.client_addr
+                self.chain.balances[addr] = round(self.chain.get_balance(addr) + escrow.deposit, 8)
+                escrow.status = "REFUNDED"
+                escrow.settled_at = time.time()
+                return {"session_id": session_id, "refund": escrow.deposit}
+
+        return self.chain.commit_transaction(tx, apply_state)
+
     def settle_session(
         self,
         provider_identity: Identity,
